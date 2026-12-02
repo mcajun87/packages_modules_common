@@ -1,58 +1,65 @@
-name: Sync upstream branches
+name: packages_modules_common
+
+permissions:
+  contents: write
 
 on:
   schedule:
     - cron: '0 0 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 concurrency:
-  group: sync-upstream-${{ github.repository }}
-  cancel-in-progress: true
+  group: sync-ota-cnb
+  cancel-in-progress: false
 
 jobs:
-  sync:
+  sync_latest_from_upstream:
     runs-on: ubuntu-latest
-    if: github.repository_owner == 'mcajun87'
+    timeout-minutes: 20
+    if: ${{ github.repository_owner == 'mcajun87' }}
 
     steps:
       - name: Checkout target repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
-      - name: Sync branches from upstream
-        env:
-          UPSTREAM_URL: "https://github.com/Evolution-X/packages_modules_common"
-          TARGET_BRANCHES: "cnb"
-          UPSTREAM_BRANCHES: "cnb"
+      - name: Sync upstream
         run: |
           set -euo pipefail
-          read -r -a targets <<< "$TARGET_BRANCHES"
-          read -r -a upstreams <<< "$UPSTREAM_BRANCHES"
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream "$UPSTREAM_URL" 2>/dev/null || git remote set-url upstream "$UPSTREAM_URL"
 
-          failed=0
-          for i in "${!targets[@]}"; do
-            branch="${targets[$i]}"
-            upstream_branch="${upstreams[$i]}"
-            echo "::group::sync $branch <- upstream/$upstream_branch"
-            git fetch upstream "$upstream_branch" --no-tags
-            git checkout -B "$branch" "origin/$branch"
-            if git merge --no-edit "upstream/$upstream_branch"; then
-              git push origin "HEAD:$branch"
-              echo "OK $branch"
-            else
-              echo "::error::branch $branch has conflicts; skipped"
-              git merge --abort || true
-              failed=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$failed"
+          git remote add upstream https://github.com/Evolution-X/packages_modules_common.git
+          git fetch upstream cnb
+          git fetch origin
+
+          if ! git rev-parse --verify --quiet "origin/cnb" >/dev/null; then
+            echo "::error::origin/cnb 不存在"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet "upstream/cnb" >/dev/null; then
+            echo "::error::upstream/cnb 不存在，上游可能改名或已删除该分支"
+            exit 1
+          fi
+
+          git checkout -B cnb "origin/cnb"
+
+          if ! git merge "upstream/cnb" --no-edit; then
+            echo "::error::合并冲突，未推送。冲突文件如下："
+            git status --short | grep -E '^(UU|AA|DU|UD)' || true
+            git merge --abort || true
+            exit 1
+          fi
+
+          if git diff --quiet "origin/cnb" cnb; then
+            echo "无更新，跳过推送"
+            exit 0
+          fi
+
+          git push origin cnb || {
+            echo "::error::推送 cnb 失败（远端可能被其他途径更新过）"
+            exit 1
+          }
+          echo "cnb 已同步并推送"
