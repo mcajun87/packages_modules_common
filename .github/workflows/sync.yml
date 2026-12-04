@@ -1,65 +1,55 @@
 name: packages_modules_common
 
-permissions:
-  contents: write
-
 on:
   schedule:
     - cron: '0 0 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
-  group: sync-ota-cnb
+  group: sync-packages-modules-common-cnb
   cancel-in-progress: false
 
 jobs:
-  sync_latest_from_upstream:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    if: ${{ github.repository_owner == 'mcajun87' }}
-
+  sync:
+    name: Merge the upstream branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Checkout target repo
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: cnb
           fetch-depth: 0
-
-      - name: Sync upstream
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge upstream/cnb and push
+        env:
+          UPSTREAM: https://github.com/Evolution-X/packages_modules_common.git
+          BRANCH: cnb
         run: |
-          set -euo pipefail
+          set -uo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git remote add upstream https://github.com/Evolution-X/packages_modules_common.git
-          git fetch upstream cnb
-          git fetch origin
-
-          if ! git rev-parse --verify --quiet "origin/cnb" >/dev/null; then
-            echo "::error::origin/cnb 不存在"
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+          if ! git fetch --quiet upstream "+refs/heads/$BRANCH:refs/remotes/upstream/$BRANCH"; then
+            echo "::error::fetch upstream/$BRANCH failed"
             exit 1
           fi
-          if ! git rev-parse --verify --quiet "upstream/cnb" >/dev/null; then
-            echo "::error::upstream/cnb 不存在，上游可能改名或已删除该分支"
+          before=$(git rev-parse HEAD)
+          if ! git merge --no-edit "refs/remotes/upstream/$BRANCH"; then
+            echo "::error::merge conflict, nothing pushed"
+            git status --short | grep -E '^(UU|AA|DU|UD|AU|UA)' || true
+            git merge --abort 2>/dev/null || true
             exit 1
           fi
-
-          git checkout -B cnb "origin/cnb"
-
-          if ! git merge "upstream/cnb" --no-edit; then
-            echo "::error::合并冲突，未推送。冲突文件如下："
-            git status --short | grep -E '^(UU|AA|DU|UD)' || true
-            git merge --abort || true
-            exit 1
-          fi
-
-          if git diff --quiet "origin/cnb" cnb; then
-            echo "无更新，跳过推送"
+          after=$(git rev-parse HEAD)
+          if [ "$before" = "$after" ]; then
+            echo "already contains upstream/$BRANCH"
             exit 0
           fi
-
-          git push origin cnb || {
-            echo "::error::推送 cnb 失败（远端可能被其他途径更新过）"
+          if ! git push --quiet origin "HEAD:refs/heads/$BRANCH"; then
+            echo "::error::push failed"
             exit 1
-          }
-          echo "cnb 已同步并推送"
+          fi
+          echo "pushed $(git rev-parse --short HEAD) to $BRANCH"
